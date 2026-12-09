@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <libgen.h>
 #include <libqrtr.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -429,6 +430,7 @@ static void handle_rrq(const char *buf, size_t len, struct sockaddr_qrtr *sq)
 	size_t wsize = 1;
 	off_t seek = -1;
 	bool do_oack = false;
+	char clean_filename[PATH_MAX];
 	int sock;
 	int ret;
 	int fd;
@@ -463,13 +465,15 @@ static void handle_rrq(const char *buf, size_t len, struct sockaddr_qrtr *sq)
 		return;
 	}
 
-	/* Validate filename for path traversal attacks */
-	if (sanitize_path(filename) < 0) {
+	/* Normalize (collapse repeated slashes) and validate the filename */
+	if (normalize_and_sanitize_path(filename, clean_filename,
+					sizeof(clean_filename)) < 0) {
 		log_err("read with invalid filename requested from %d:%d: %s\n",
 			sq->sq_node, sq->sq_port, filename);
 		tftp_send_error_to(sq, TFTP_ERROR_EACCESS, "Access violation");
 		return;
 	}
+	filename = clean_filename;
 
 	if (p < buf + len) {
 		do_oack = true;
@@ -593,6 +597,7 @@ static void handle_wrq(const char *buf, size_t len, struct sockaddr_qrtr *sq)
 	size_t wsize = 1;
 	off_t seek = -1;
 	bool do_oack = false;
+	char clean_filename[PATH_MAX];
 	int sock;
 	int ret;
 	int fd;
@@ -629,13 +634,15 @@ static void handle_wrq(const char *buf, size_t len, struct sockaddr_qrtr *sq)
 
 	log_debug("write request for %s (%s) from %d:%d\n", filename, mode, sq->sq_node, sq->sq_port);
 
-	/* Validate filename for path traversal attacks */
-	if (sanitize_path(filename) < 0) {
+	/* Normalize (collapse repeated slashes) and validate the filename */
+	if (normalize_and_sanitize_path(filename, clean_filename,
+					sizeof(clean_filename)) < 0) {
 		log_err("write with invalid filename requested from %d:%d: %s\n",
 			sq->sq_node, sq->sq_port, filename);
 		tftp_send_error_to(sq, TFTP_ERROR_EACCESS, "Access violation");
 		return;
 	}
+	filename = clean_filename;
 
 	if (p < buf + len) {
 		do_oack = true;
