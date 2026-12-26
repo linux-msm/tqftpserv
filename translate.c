@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <libgen.h>
 #include <limits.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -199,6 +200,58 @@ static int translate_readwrite(const char *file, int flags)
 		warn("failed to open %s", file);
 
 	return fd;
+}
+
+/**
+ * normalize_and_sanitize_path() - collapse repeated slashes, then sanitize
+ * @path:	path requested by the client
+ * @out:	buffer to hold the normalized path
+ * @out_sz:	size of @out
+ *
+ * Some modem firmware constructs request paths with consecutive slashes,
+ * for example "/readwrite//safe/sfs/uim/simlock/..." (a leading slash on
+ * the remainder joined onto the "/readwrite/" prefix). sanitize_path()
+ * rejects empty components, so such requests failed with
+ * TFTP_ERROR_EACCESS instead of being served, or cleanly returning
+ * ENOENT when the file does not exist.
+ *
+ * Collapsing each run of slashes to a single slash before sanitizing keeps
+ * the protection sanitize_path() provides: "/readwrite//etc/passwd"
+ * becomes "/readwrite/etc/passwd", whose remainder after stripping the
+ * namespace prefix ("etc/passwd") stays relative to the namespace base
+ * directory instead of becoming absolute. ".." components are still
+ * rejected by sanitize_path() on the normalized path.
+ *
+ * Return: 0 if the path is safe, -1 if it is too long or unsafe
+ */
+int normalize_and_sanitize_path(const char *path, char *out, size_t out_sz)
+{
+	const char *p = path;
+	size_t i = 0;
+	bool prev_slash = false;
+
+	if (!path || !out || out_sz == 0)
+		return -1;
+
+	while (*p) {
+		if (*p == '/') {
+			if (!prev_slash) {
+				if (i + 1 >= out_sz)
+					return -1;
+				out[i++] = '/';
+				prev_slash = true;
+			}
+		} else {
+			if (i + 1 >= out_sz)
+				return -1;
+			out[i++] = *p;
+			prev_slash = false;
+		}
+		p++;
+	}
+	out[i] = '\0';
+
+	return sanitize_path(out);
 }
 
 /**
