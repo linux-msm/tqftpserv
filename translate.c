@@ -29,7 +29,7 @@
 #define READONLY_VENDOR_PATH		"/readonly/vendor/firmware/"
 #define READONLY_VENDOR_MNT_PATH	"/readonly/vendor/firmware_mnt/image/"
 
-#ifndef ANDROID
+#ifndef __ANDROID__
 #define FIRMWARE_BASE	"/lib/firmware/"
 #define TQFTPSERV_RW_DIR	"/var/lib/tqftpserv"
 #else
