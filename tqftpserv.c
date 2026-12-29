@@ -19,6 +19,7 @@
 #include "translate.h"
 
 #define MAX(x, y) ((x) > (y) ? (x) : (y))
+#define MIN(x, y) ((x) < (y) ? (x) : (y))
 
 /* RFC 2348: TFTP Blocksize Option - valid range 8 to 65464 bytes */
 #define MIN_BLKSIZE 8
@@ -78,6 +79,9 @@ struct tftp_client {
 	size_t rw_buf_size;
 	size_t blk_offset;
 	uint16_t blk_expected;
+
+	/* Block that ends the transfer, 0 as long as it has not been sent */
+	size_t last_block;
 };
 
 static bool tftp_debug;
@@ -166,10 +170,9 @@ static void tftp_send_error_to(struct sockaddr_qrtr *sq, enum tftp_error code, c
 }
 
 static ssize_t tftp_send_data(struct tftp_client *client,
-			      unsigned int block, size_t offset, size_t response_size)
+			      unsigned int block, size_t offset, size_t limit)
 {
 	ssize_t len;
-	size_t send_len;
 	uint8_t *buf = client->blk_buf;
 	uint8_t *p = buf;
 
@@ -179,7 +182,7 @@ static ssize_t tftp_send_data(struct tftp_client *client,
 	*p++ = (block >> 8) & 0xff;
 	*p++ = block & 0xff;
 
-	len = pread(client->fd, p, client->blksize, offset);
+	len = pread(client->fd, p, limit, offset);
 	if (len < 0) {
 		log_err("failed to read data: %s\n", strerror(errno));
 		tftp_send_error(client->sock, TFTP_ERROR_UNDEF, "Read error");
@@ -188,21 +191,12 @@ static ssize_t tftp_send_data(struct tftp_client *client,
 
 	p += len;
 
-	/* If rsize was set, we should limit the data in the response to n bytes */
-	if (response_size != 0) {
-		/* Header (4 bytes) + data size */
-		send_len = 4 + response_size;
-		if (send_len > p - buf) {
-			log_err("requested data of %ld bytes but only read %ld bytes from file, rejecting\n",
-				response_size, len);
-			return -EINVAL;
-		}
-	} else {
-		send_len = p - buf;
-	}
+	/* A block that is not full ends the transfer */
+	if (len < client->blksize)
+		client->last_block = block;
 
-	log_debug("Sending %zd bytes of DATA to %d:%d\n", send_len, client->sq.sq_node, client->sq.sq_port);
-	return send(client->sock, buf, send_len, 0);
+	log_debug("Sending %zd bytes of DATA to %d:%d\n", p - buf, client->sq.sq_node, client->sq.sq_port);
+	return send(client->sock, buf, p - buf, 0);
 }
 
 
@@ -568,7 +562,7 @@ static void handle_rrq(const char *buf, size_t len, struct sockaddr_qrtr *sq)
 			       rsize ? &rsize : NULL,
 			       seek >= 0 ? &seek : NULL);
 	} else {
-		tftp_send_data(client, 1, 0, 0);
+		tftp_send_data(client, 1, 0, client->blksize);
 	}
 
 	return;
@@ -722,7 +716,7 @@ static void handle_wrq(const char *buf, size_t len, struct sockaddr_qrtr *sq)
 			       rsize ? &rsize : NULL,
 			       seek >= 0 ? &seek : NULL);
 	} else {
-		tftp_send_data(client, 1, 0, 0);
+		tftp_send_data(client, 1, 0, client->blksize);
 	}
 
 	return;
@@ -792,28 +786,25 @@ static int handle_reader(struct tftp_client *client)
 	last = buf[2] << 8 | buf[3];
 	log_debug("Got ack for %d from %d:%d\n", last, sq.sq_node, sq.sq_port);
 
-	/* We've sent enough data for rsize already */
-	if (last * client->blksize > client->rsize)
+	/* The client has everything, and may have closed its port already */
+	if (client->last_block && last >= client->last_block)
 		return 0;
 
 	for (block = last; block < last + client->wsize; block++) {
-		size_t offset = client->seek + block * client->blksize;
-		size_t response_size = 0;
-		/* Check if need to limit response size based for requested rsize */
-		if ((block + 1) * client->blksize > client->rsize)
-			response_size = client->rsize % client->blksize;
+		size_t offset = block * client->blksize;
+		size_t limit = client->blksize;
 
-		n = tftp_send_data(client, block + 1,
-				   offset, response_size);
+		/* If rsize was set, limit the data to what is left of it */
+		if (client->rsize)
+			limit = MIN(limit, client->rsize - MIN(client->rsize, offset));
+
+		n = tftp_send_data(client, block + 1, client->seek + offset, limit);
 		if (n < 0) {
 			log_err("Sent block %d failed: %zd\n", block + 1, n);
 			break;
 		}
 		log_debug("Sent block %d of %zd to %d:%d\n", block + 1, n, sq.sq_node, sq.sq_port);
-		if (n == 0)
-			break;
-		/* We've sent enough data for rsize already */
-		if ((block + 1) * client->blksize > client->rsize)
+		if (client->last_block)
 			break;
 	}
 
