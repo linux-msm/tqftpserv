@@ -28,6 +28,7 @@
 #define READONLY_MODEM_PATH	READONLY_FW_BASE "modem_pr"
 #define READONLY_VENDOR_PATH		"/readonly/vendor/firmware/"
 #define READONLY_VENDOR_MNT_PATH	"/readonly/vendor/firmware_mnt/image/"
+#define READONLY_PREFIX			"/readonly"
 
 #ifndef __ANDROID__
 #define FIRMWARE_BASE	"/lib/firmware/"
@@ -35,6 +36,9 @@
 #else
 #define FIRMWARE_BASE	"/vendor/firmware/"
 #define TQFTPSERV_RW_DIR	"/data/vendor/tmp/tqftpserv"
+#define FIRMWARE_MNT_PATH	"/vendor/firmware_mnt/"
+#define DIRECT_VENDOR_FW_PATH	"/vendor/firmware/"
+#define DIRECT_VENDOR_MNT_PATH	"/vendor/firmware_mnt/"
 #endif
 
 static int open_maybe_compressed(const char *path);
@@ -169,6 +173,58 @@ static int translate_readonly(const char *file)
 	return fd;
 }
 
+#ifdef __ANDROID__
+/**
+ * translate_android_direct() - open the request path with /readonly stripped
+ * @path:	sanitized absolute request path
+ *
+ * Modem firmware on Android requests files at the same paths those files
+ * already occupy on the mounted non-Android firmware partitions, with only
+ * a /readonly namespace prefix added. Open the partition mount point first
+ * so the contents can be served without copying them next to a remoteproc
+ * firmware-name directory.
+ *
+ * /readonly/firmware/ is opened under /vendor/firmware_mnt/, the modem
+ * partition mount point. /firmware is often a symlink to that mount and is
+ * not used. /readonly/vendor/firmware_mnt/ and /readonly/vendor/firmware/
+ * already name mount-point or vendor paths after the prefix is stripped.
+ *
+ * Only those firmware paths are accepted, so a /readonly request cannot
+ * name an arbitrary filesystem path.
+ *
+ * Return: opened fd on success, -1 otherwise
+ */
+static int translate_android_direct(const char *path)
+{
+	char direct[PATH_MAX];
+	const char *rest;
+
+	if (!strncmp(path, READONLY_FW_BASE, strlen(READONLY_FW_BASE))) {
+		rest = path + strlen(READONLY_FW_BASE);
+		if (strlen(FIRMWARE_MNT_PATH) + strlen(rest) + 1 > sizeof(direct)) {
+			errno = ENAMETOOLONG;
+			return -1;
+		}
+		strcpy(direct, FIRMWARE_MNT_PATH);
+		strcat(direct, rest);
+		return open_maybe_compressed(direct);
+	}
+
+	if (strncmp(path, READONLY_PREFIX "/", strlen(READONLY_PREFIX) + 1))
+		return -1;
+
+	rest = path + strlen(READONLY_PREFIX);
+
+	if (strncmp(rest, DIRECT_VENDOR_FW_PATH, strlen(DIRECT_VENDOR_FW_PATH)) &&
+	    strncmp(rest, DIRECT_VENDOR_MNT_PATH, strlen(DIRECT_VENDOR_MNT_PATH))) {
+		errno = ENOENT;
+		return -1;
+	}
+
+	return open_maybe_compressed(rest);
+}
+#endif
+
 /**
  * translate_readwrite() - open "file" from the persistent readwrite directory
  * @file:	relative path of the requested file, with /readwrite/ stripped
@@ -298,6 +354,8 @@ int sanitize_path(const char *path)
 /**
  * translate_open() - open file after translating path
  *
+ * On Android, first tries the firmware partition mount points, so
+ * /readonly/firmware/image/ is opened under /vendor/firmware_mnt/image/.
  * Strips /readonly/firmware/image/ and searches among remoteproc firmware.
  * Strips /readonly/firmware/modem_pr and searches among remoteproc firmware
  * using the modem_pr relative path (e.g., maps to READONLY_FW_BASE/<fw_dir>/modem_pr/...).
@@ -307,11 +365,23 @@ int sanitize_path(const char *path)
  */
 int translate_open(const char *path, int flags)
 {
+#ifdef __ANDROID__
+	int fd;
+#endif
+
 	if (sanitize_path(path) < 0) {
 		warnx("path traversal attempt rejected: %s", path);
 		errno = EACCES;
 		return -1;
 	}
+
+#ifdef __ANDROID__
+	if ((flags & O_ACCMODE) == O_RDONLY) {
+		fd = translate_android_direct(path);
+		if (fd >= 0)
+			return fd;
+	}
+#endif
 
 	if (!strncmp(path, READONLY_PATH, strlen(READONLY_PATH)))
 		return translate_readonly(path + strlen(READONLY_PATH));

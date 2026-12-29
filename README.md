@@ -16,7 +16,9 @@ There's two different virtual paths prefixes that are supported:
 * `/readonly/firmware/image/` for read-only files such as firmware files
 * `/readwrite/` for read-write (temporary) files
 
-Requests to those paths are "translated" (see `translate.c`) to paths in the Linux filesystem. In a regular setup readonly requests go to `/lib/firmware/` and readwrite requests go to `/tmp/tqftpserv/`.
+Requests to those paths are "translated" (see `translate.c`) to paths in the Linux filesystem. In a regular setup readonly requests go to `/lib/firmware/` and readwrite requests go to `/var/lib/tqftpserv/`. On Android, readonly firmware lives under `/vendor/firmware/` and read-write files go to `/data/vendor/tmp/tqftpserv/`.
+
+On Android, a readonly request is first opened from the firmware partition mount points. `/readonly/firmware/image/wlanmdsp.mbn` is tried as `/vendor/firmware_mnt/image/wlanmdsp.mbn`, `/readonly/vendor/firmware_mnt/` maps to `/vendor/firmware_mnt/`, and `/readonly/vendor/firmware/` maps to `/vendor/firmware/`. `/firmware` is often a symlink to `/vendor/firmware_mnt` and is not used. If that open fails, translation falls back to the remoteproc search below.
 
 Translating those readonly request paths tries to take into account custom Linux firmware paths, custom "firmware-name" paths for remoteprocs, .zstd compressed firmware and more. In case of doubt, please consult the source code.
 
